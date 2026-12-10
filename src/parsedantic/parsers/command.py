@@ -13,7 +13,7 @@ sub-commands.
 import argparse
 from typing import Any
 
-from gallia.pydantic_argparse.utils.pydantic import (
+from parsedantic.utils.pydantic import (
     PydanticField,
 )
 

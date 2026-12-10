@@ -14,7 +14,7 @@ argument parsing.
 """
 
 # Local
-from gallia.pydantic_argparse.argparse.parser import ArgumentParser
+from parsedantic.argparse.parser import ArgumentParser
 
 # Public Re-Exports
 __all__ = ("ArgumentParser",)

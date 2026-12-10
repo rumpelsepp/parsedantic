@@ -25,12 +25,12 @@ from typing import Any, Never, NoReturn
 
 from pydantic import BaseModel, ValidationError
 
-from gallia.pydantic_argparse import parsers
-from gallia.pydantic_argparse.argparse import actions
-from gallia.pydantic_argparse.parsers import command
-from gallia.pydantic_argparse.utils.field import ArgFieldInfo
-from gallia.pydantic_argparse.utils.nesting import _NestedArgumentParser
-from gallia.pydantic_argparse.utils.pydantic import PydanticField
+from parsedantic import parsers
+from parsedantic.argparse import actions
+from parsedantic.parsers import command
+from parsedantic.utils.field import ArgFieldInfo
+from parsedantic.utils.nesting import _NestedArgumentParser
+from parsedantic.utils.pydantic import PydanticField
 
 
 class CustomFormatter(argparse.HelpFormatter):

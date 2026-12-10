@@ -13,8 +13,8 @@ command-line arguments.
 import argparse
 from typing import Any, Literal, get_args
 
-from gallia.pydantic_argparse.utils.field import ArgFieldInfo
-from gallia.pydantic_argparse.utils.pydantic import PydanticField
+from parsedantic.utils.field import ArgFieldInfo
+from parsedantic.utils.pydantic import PydanticField
 
 from .utils import SupportsAddArgument
 

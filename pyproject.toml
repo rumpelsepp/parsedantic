@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: AISEC Pentesting Team
+#
+# SPDX-License-Identifier: CC0-1.0
+
+[build-system]
+requires = ["uv_build"]
+build-backend = "uv_build"
+
+[project]
+name = "parsedantic"
+version = "0.1.0"
+description = "Declarative argparse CLIs from pydantic models"
+readme = "README.md"
+license = "MIT AND Apache-2.0"
+license-files = ["LICENSES/*.txt"]
+authors = [{name = "AISEC Pentesting Team"}, {name = "Hayden Richards"}]
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic >=2.14,<3.0",
+]

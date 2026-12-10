@@ -14,8 +14,8 @@ import argparse
 import enum
 from typing import Any
 
-from gallia.pydantic_argparse.utils.field import ArgFieldInfo
-from gallia.pydantic_argparse.utils.pydantic import PydanticField
+from parsedantic.utils.field import ArgFieldInfo
+from parsedantic.utils.pydantic import PydanticField
 
 from .utils import SupportsAddArgument
 

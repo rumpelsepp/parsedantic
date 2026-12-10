@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
 
-from gallia.pydantic_argparse.utils.field import ArgFieldInfo
+from parsedantic.utils.field import ArgFieldInfo
 
 from .types import all_types
 
@@ -227,7 +227,7 @@ class PydanticField:
         has this featured has to be opted in by adding `subcommand=True`
         to the `json_schema_extra` model config. A convenience class has been created
         to provide this default for models that are meant to be command switches at
-        the command line: `pydantic_argparse.BaseCommand`.
+        the command line: `parsedantic.BaseCommand`.
 
         Returns:
             bool: if the pydantic model is a subcommand. In all other cases, including when this field is not a
@@ -355,7 +355,7 @@ def is_subcommand(model: BaseModel | type[BaseModel]) -> bool:
     has this featured has to be opted in by adding `subcommand=True`
     to the `json_schema_extra` model config. A convenience class has been created
     to provide this default for models that are meant to be command switches at
-    the command line: `pydantic_argparse.BaseCommand`.
+    the command line: `parsedantic.BaseCommand`.
 
 
     Args:
