@@ -20,11 +20,13 @@ from typing import (
     Annotated,
     Any,
     Literal,
+    NoReturn,
     Protocol,
     TypeAliasType,
     Union,
     get_args,
     get_origin,
+    override,
 )
 
 from pydantic import BaseModel, ValidationError
@@ -150,7 +152,24 @@ def _help(info: FieldInfo, default: ExternalDefault | None) -> str:
     return text.replace("%", "%%")
 
 
-class ArgumentParser[T: BaseModel](argparse.ArgumentParser):
+class _Parser(argparse.ArgumentParser):
+    """A parser exiting with a configurable status on errors."""
+
+    def __init__(self, *args: Any, error_exit_code: int = 2, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.error_exit_code = error_exit_code
+
+    @override
+    def error(self, message: str) -> NoReturn:
+        # argparse's own error() prints usage and message (themed since 3.15)
+        # and exits with 2; only the status is replaced.
+        try:
+            super().error(message)
+        except SystemExit:
+            raise SystemExit(self.error_exit_code) from None
+
+
+class ArgumentParser[T: BaseModel](_Parser):
     """An `argparse.ArgumentParser` whose arguments are the fields of `model`.
 
     Fields typed as a `BaseCommand` become subcommands; all other fields become
@@ -158,6 +177,7 @@ class ArgumentParser[T: BaseModel](argparse.ArgumentParser):
 
     :param model: The model describing the CLI.
     :param defaults: Defaults from other sources, which override the model's.
+    :param error_exit_code: The exit status on usage errors; argparse uses 2.
     :param kwargs: Passed on to `argparse.ArgumentParser`.
     """
 
@@ -166,10 +186,13 @@ class ArgumentParser[T: BaseModel](argparse.ArgumentParser):
         model: type[T],
         *,
         defaults: ExternalDefaults | None = None,
+        error_exit_code: int = 2,
         **kwargs: Any,
     ) -> None:
         # Unset arguments are left out, so pydantic applies the model's defaults.
-        super().__init__(argument_default=argparse.SUPPRESS, **kwargs)
+        super().__init__(
+            argument_default=argparse.SUPPRESS, error_exit_code=error_exit_code, **kwargs
+        )
 
         self.model = model
         self._external_defaults = defaults if defaults is not None else {}
@@ -183,7 +206,17 @@ class ArgumentParser[T: BaseModel](argparse.ArgumentParser):
         :param args: The arguments, `sys.argv[1:]` if not given.
         :return: The root model and the model of the selected subcommand.
         """
-        namespace = self.parse_args(args)
+        namespace, unknown = self.parse_known_args(args)
+
+        path: tuple[str, ...] = ()
+        while (command := getattr(namespace, _dest(path, _COMMAND), None)) is not None:
+            path = (*path, command)
+
+        # argparse reports these at the root; the selected command is the more
+        # likely culprit. argparse returns them as one list, so an option given
+        # at a parent level is attributed to the selected command as well.
+        if unknown:
+            self._fail(path, f"unrecognized arguments: {' '.join(unknown)}")
 
         data: dict[str, Any] = {}
         for dest, value in vars(namespace).items():
@@ -197,20 +230,22 @@ class ArgumentParser[T: BaseModel](argparse.ArgumentParser):
             else:
                 node[key] = value
 
-        path: tuple[str, ...] = ()
-        while (command := getattr(namespace, _dest(path, _COMMAND), None)) is not None:
-            path = (*path, command)
-
         try:
             model = self.model.model_validate(data, by_alias=False, by_name=True)
         except ValidationError as e:
-            self._parsers[path].error(self._format_error(e))
+            self._fail(path, self._format_error(e))
 
         selected: BaseModel = model
         for name in path:
             selected = getattr(selected, name)
 
         return model, selected
+
+    def _fail(self, path: tuple[str, ...], message: str) -> NoReturn:
+        # Like argparse: exit_on_error=False raises instead of exiting.
+        if not self.exit_on_error:
+            raise argparse.ArgumentError(None, message)
+        self._parsers[path].error(message)
 
     def _format_error(self, error: ValidationError) -> str:
         lines = []
@@ -271,13 +306,14 @@ class ArgumentParser[T: BaseModel](argparse.ArgumentParser):
             default = defaults.get(name)
             names, kwargs = self._argument_spec(name, dest, info, arg, default)
             action = container.add_argument(*names, **kwargs)
-            display = ", ".join(action.option_strings) or str(action.metavar)
+            # Same spelling as argparse's own errors.
+            display = "/".join(action.option_strings) or str(action.metavar)
             self._arguments[dest] = _Argument(name, display, default)
 
         # Last, as the subcommand consumes all remaining arguments, positionals included.
         if commands:
             subparsers = parser.add_subparsers(
-                title="commands", required=True, parser_class=argparse.ArgumentParser
+                title="commands", required=True, parser_class=_Parser
             )
             for name, (info, command) in commands.items():
                 sub = subparsers.add_parser(
@@ -285,6 +321,10 @@ class ArgumentParser[T: BaseModel](argparse.ArgumentParser):
                     help=info.description,
                     formatter_class=self.formatter_class,
                     argument_default=argparse.SUPPRESS,
+                    # The subparsers are not reachable for callers, so the
+                    # root's error handling applies to all of them.
+                    error_exit_code=self.error_exit_code,
+                    exit_on_error=self.exit_on_error,
                 )
                 # Records the selection without a dest, which would show up in errors.
                 sub.set_defaults(**{_dest(path, _COMMAND): name})

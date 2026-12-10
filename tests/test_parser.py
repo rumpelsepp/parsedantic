@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
+import argparse
 import re
 from enum import Enum
 from typing import Annotated, Literal
@@ -116,14 +117,14 @@ def test_validation_error(capsys: pytest.CaptureFixture[str]) -> None:
     err = capsys.readouterr().err
     assert err.startswith("usage: ")
     assert " uds scan " in err.splitlines()[0]
-    assert "error: argument -r, --retries: Input should be greater than or equal to 0" in err
+    assert "error: argument -r/--retries: Input should be greater than or equal to 0" in err
 
 
 def test_validation_errors(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         parse("ecu", "-r", "x", "--color", "BLUE")
     err = capsys.readouterr().err
-    assert "error: 2 errors:\n  argument -r, --retries: " in err
+    assert "error: 2 errors:\n  argument -r/--retries: " in err
     assert "\n  argument --color: " in err
 
 
@@ -269,3 +270,52 @@ def test_recursive_type_alias() -> None:
 
     _, command = ArgumentParser(Root).parse_typed_args(["--r", "1"])
     assert command == Root(r=1)
+
+
+def test_unknown_option_reported_by_command(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as e:
+        parse("ecu", "--zzz")
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert err.splitlines()[0].startswith("usage: ")
+    assert " uds scan " in err.splitlines()[0]
+    assert "uds scan: error: unrecognized arguments: --zzz" in err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["bogus"],
+        ["uds"],
+        ["uds", "scan"],
+        ["uds", "scan", "ecu", "-r", "x"],
+        ["uds", "scan", "ecu", "--zzz"],
+    ],
+    ids=["choice", "missing-command", "missing-argument", "validation", "unknown"],
+)
+def test_error_exit_code(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as e:
+        ArgumentParser(Cli, error_exit_code=64).parse_typed_args(argv)
+    assert e.value.code == 64
+    assert "error: " in capsys.readouterr().err
+
+
+def test_help_exit_code() -> None:
+    with pytest.raises(SystemExit) as e:
+        ArgumentParser(Cli, error_exit_code=64).parse_typed_args(["uds", "--help"])
+    assert e.value.code == 0
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["uds", "scan", "ecu", "--zzz"], "unrecognized arguments: --zzz"),
+        (["uds", "scan", "ecu", "-r", "-1"], "argument -r/--retries: Input should be greater"),
+        (["uds", "scan"], "the following arguments are required: TARGET"),
+        (["uds"], "the following arguments are required: {scan}"),
+    ],
+    ids=["unknown", "validation", "missing-argument", "missing-command"],
+)
+def test_no_exit_on_error(argv: list[str], message: str) -> None:
+    with pytest.raises(argparse.ArgumentError, match=message):
+        ArgumentParser(Cli, exit_on_error=False).parse_typed_args(argv)
