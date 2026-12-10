@@ -15,8 +15,8 @@ The second form gives access to every `pydantic.Field()` option.
 """
 
 import inspect
-from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
 
 import pydantic
@@ -37,6 +37,10 @@ class Arg:
     :param hidden: Leave the field out of the CLI; pydantic still applies its default.
     :param completer: An argcomplete completer for the values. Without one, the
         values of Literals and Enums are offered, files for paths, else nothing.
+    :param argparse: Passed on to `add_argument()`, overriding what is inferred from
+        the field; for actions such as `count`, `append` or `store_true`. Setting
+        `action` drops `metavar`, `nargs` and `const`, also those set here. As in
+        argparse, `count` and `append` add to defaults from other sources.
     """
 
     positional: bool = False
@@ -46,6 +50,7 @@ class Arg:
     const: Any = PydanticUndefined
     hidden: bool = False
     completer: Callable[..., Iterable[str]] | None = None
+    argparse: Mapping[str, Any] = field(default_factory=dict[str, Any], hash=False)
 
 
 _DEFAULT_ARG = Arg()
@@ -108,6 +113,7 @@ def Field(  # noqa: N802, PLR0913 - mirrors pydantic.Field
     const: Any = PydanticUndefined,
     hidden: bool = False,
     completer: Callable[..., Iterable[str]] | None = None,
+    argparse: Mapping[str, Any] | None = None,
     **kwargs: Any,
 ) -> Any:
     """A `pydantic.Field()` with CLI options; see `Arg` for their meaning.
@@ -125,6 +131,7 @@ def Field(  # noqa: N802, PLR0913 - mirrors pydantic.Field
             const=const,
             hidden=hidden,
             completer=completer,
+            argparse={} if argparse is None else argparse,
         )
     )
     return info

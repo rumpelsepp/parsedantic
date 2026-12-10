@@ -11,9 +11,11 @@ collects strings; all conversion and validation is left to pydantic.
 """
 
 import argparse
+import operator
 from collections.abc import Callable, Container, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import cache
 from pathlib import PurePath
 from types import NoneType, UnionType
 from typing import (
@@ -29,11 +31,11 @@ from typing import (
     override,
 )
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
-from pydantic_core import PydanticUndefined
+from pydantic_core import ErrorDetails, PydanticUndefined
 
-from parsedantic.fields import Arg, resolve_arg
+from parsedantic.fields import Arg, _declaring_classes, resolve_arg
 
 type ExternalDefault = tuple[str, Any]
 """A default from outside the model, e.g. a config file, as (source, value)."""
@@ -213,6 +215,31 @@ def _description(node: Command[Any, Any] | Group[Any, Any]) -> str | None:
     return node.help if node.description is None else node.description
 
 
+def _annotated(info: FieldInfo) -> Any:
+    """The field's type with its constraints and validators."""
+    if not info.metadata:
+        return info.annotation
+    # Built at runtime; as a type expression, type checkers would reject it.
+    return operator.getitem(Annotated, (info.annotation, *info.metadata))
+
+
+@cache
+def _adapter(model: type[BaseModel], name: str) -> TypeAdapter[Any]:
+    """Validates a single field; pass the declaring class, so subclasses share it."""
+    return TypeAdapter(_annotated(model.model_fields[name]), config=model.model_config)
+
+
+def _message(error: ErrorDetails) -> str:
+    ctx = error.get("ctx", {})
+    return str(ctx["error"]) if "error" in ctx else error["msg"]
+
+
+def _join(lines: list[str]) -> str:
+    if len(lines) == 1:
+        return lines[0]
+    return f"{len(lines)} errors:\n" + "\n".join(f"  {line}" for line in lines)
+
+
 class _ExitAction(argparse.Action):
     def __init__(
         self, option_strings: Sequence[str], dest: str, func: Callable[[], object], **kwargs: Any
@@ -239,6 +266,7 @@ class _Selected:
     command: Command[Any, Any]
     parser: argparse.ArgumentParser
     arguments: dict[str, _Argument]
+    default_errors: list[str]
 
 
 class _Parser(argparse.ArgumentParser):
@@ -305,6 +333,9 @@ class ArgumentParser[T, M: BaseModel](_Parser):
         data = vars(namespace)
         selected: _Selected = data.pop(_COMMAND)
 
+        if selected.default_errors:
+            self._fail(selected.parser, _join(selected.default_errors))
+
         # argparse reports these at the root; the selected command is the more
         # likely culprit. argparse returns them as one list, so an option given
         # at a parent level is attributed to the selected command as well.
@@ -330,17 +361,13 @@ class ArgumentParser[T, M: BaseModel](_Parser):
         for e in error.errors():
             argument = arguments.get(str(e["loc"][0])) if e["loc"] else None
             prefix = argument.error_prefix(e["input"]) if argument is not None else ""
-            ctx = e.get("ctx", {})
-            lines.append(prefix + (str(ctx["error"]) if "error" in ctx else e["msg"]))
-
-        if len(lines) == 1:
-            return lines[0]
-        return f"{len(lines)} errors:\n" + "\n".join(f"  {line}" for line in lines)
+            lines.append(prefix + _message(e))
+        return _join(lines)
 
     def _add_node(self, parser: argparse.ArgumentParser, node: Command[T, M] | Group[T, M]) -> None:
         if isinstance(node, Command):
-            arguments = self._add_command(parser, node)
-            parser.set_defaults(**{_COMMAND: _Selected(node, parser, arguments)})
+            arguments, default_errors = self._add_command(parser, node)
+            parser.set_defaults(**{_COMMAND: _Selected(node, parser, arguments, default_errors)})
             return
 
         subparsers = parser.add_subparsers(title="commands", required=True, parser_class=_Parser)
@@ -362,9 +389,10 @@ class ArgumentParser[T, M: BaseModel](_Parser):
 
     def _add_command(
         self, parser: argparse.ArgumentParser, command: Command[T, M]
-    ) -> dict[str, _Argument]:
+    ) -> tuple[dict[str, _Argument], list[str]]:
         model = command.model
         arguments: dict[str, _Argument] = {}
+        default_errors: list[str] = []
         groups: dict[str, _ArgumentContainer] = {}
 
         for name, info in model.model_fields.items():
@@ -391,25 +419,41 @@ class ArgumentParser[T, M: BaseModel](_Parser):
                 container = groups[arg.group]
 
             default = command.defaults.get(name)
-            names, kwargs = self._argument_spec(name, info, arg, default)
+            pass_default = True
+            if default is not None and "action" in arg.argparse and not arg.positional:
+                # Actions such as count or append compute with the default, so it
+                # must have the field's type already; validators of the field run
+                # on it once more with the model. Errors are reported only if the
+                # command is selected.
+                declaring = next(_declaring_classes(model, name))
+                try:
+                    value = _adapter(declaring, name).validate_python(default[1])
+                except ValidationError as e:
+                    default_errors += [
+                        f"default of {name} from {default[0]}: {_message(d)}" for d in e.errors()
+                    ]
+                    pass_default = False
+                else:
+                    default = (default[0], value)
+            names, kwargs = self._argument_spec(name, info, arg, default, pass_default)
             action = container.add_argument(*names, **kwargs)
             # Not argparse's choices: they would bypass validators accepting other
             # spellings, e.g. enum names. argcomplete looks for this attribute.
             if (completer := arg.completer or _completer(_types(info.annotation))) is not None:
                 setattr(action, "completer", completer)  # noqa: B010
             # Same spelling as argparse's own errors.
-            display = "/".join(action.option_strings) or str(action.metavar)
+            display = "/".join(action.option_strings) or str(action.metavar or action.dest)
             arguments[name] = _Argument(name, display, default)
 
-        return arguments
+        return arguments, default_errors
 
     @staticmethod
     def _argument_spec(
-        name: str, info: FieldInfo, arg: Arg, default: ExternalDefault | None
+        name: str, info: FieldInfo, arg: Arg, default: ExternalDefault | None, pass_default: bool
     ) -> tuple[list[str], dict[str, Any]]:
         types = _types(info.annotation)
         kwargs: dict[str, Any] = {"help": _help(info, default)}
-        # How the values are collected.
+        # How the values are collected; replaced as a whole if Arg.argparse sets an action.
         spec: dict[str, Any] = {}
 
         if arg.positional:
@@ -421,7 +465,7 @@ class ArgumentParser[T, M: BaseModel](_Parser):
                 names.insert(0, f"-{arg.short}")
             kwargs["dest"] = name
             kwargs["required"] = info.is_required() and default is None
-            if default is not None:
+            if default is not None and pass_default:
                 kwargs["default"] = default[1]
             if bool in types:
                 spec["action"] = argparse.BooleanOptionalAction
@@ -433,4 +477,6 @@ class ArgumentParser[T, M: BaseModel](_Parser):
             if arg.const is not PydanticUndefined:
                 spec |= {"nargs": "?", "const": arg.const}
 
-        return names, kwargs | spec
+        if "action" in arg.argparse:
+            spec = {}
+        return names, kwargs | spec | dict(arg.argparse)

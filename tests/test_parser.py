@@ -418,6 +418,81 @@ def test_validators_see_other_spellings() -> None:
     assert single(Root).parse_typed_args(["--mode", "SLOW"])[1] == Root(mode="slow")
 
 
+def test_argparse_kwargs(capsys: pytest.CaptureFixture[str]) -> None:
+    class Root(ArgModel):
+        verbose: int = Field(0, short="v", argparse={"action": "count"})
+        force: bool = Field(False, argparse={"action": "store_true"})
+        tags: list[str] = Field([], argparse={"action": "append"})
+        limit: int = Field(1, argparse={"help": argparse.SUPPRESS})
+
+    _, model = single(Root).parse_typed_args(
+        ["-vvv", "--force", "--tags", "a", "--tags", "b", "--limit", "2"]
+    )
+    assert model == Root(verbose=3, force=True, tags=["a", "b"], limit=2)
+    assert single(Root).parse_typed_args([])[1] == Root()
+
+    with pytest.raises(SystemExit):
+        single(Root).parse_typed_args(["--help"])
+    assert "--limit" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("value", "argv", "expected"),
+    [
+        ("2", ["-v"], 3),
+        (2, [], 2),
+        (-1, ["-v"], "default of verbose from config: Input should be greater than or equal to 0"),
+        ("x", ["-v"], "default of verbose from config: Input should be a valid integer"),
+    ],
+)
+def test_argparse_kwargs_external_default(value: object, argv: list[str], expected: object) -> None:
+    class Root(ArgModel):
+        verbose: int = Field(0, short="v", ge=0, argparse={"action": "count"})
+
+    root = Command(model=Root, target=None, defaults={"verbose": ("config", value)})
+    parser = ArgumentParser(root, exit_on_error=False)
+    if isinstance(expected, int):
+        assert parser.parse_typed_args(argv)[1] == Root(verbose=expected)
+    else:
+        with pytest.raises(argparse.ArgumentError, match=re.escape(str(expected))):
+            parser.parse_typed_args(argv)
+
+
+class Opaque:
+    pass
+
+
+def test_argparse_kwargs_external_default_cases() -> None:
+    class Root(ArgModel):
+        model_config = pydantic.ConfigDict(arbitrary_types_allowed=True)
+
+        # Unhashable metadata and a type needing the model's config.
+        tags: list[int] = Field([], const=[1], argparse={"action": "append"})
+        objs: list[Opaque] = Field([], argparse={"action": "append", "type": Opaque})
+        n: int = Field(short="n", argparse={"action": "count"})
+
+    objs = [Opaque()]
+    defaults: dict[str, ExternalDefault] = {"tags": ("cfg", ["1"]), "objs": ("cfg", objs)}
+    root = Command(model=Root, target=None, defaults={**defaults, "n": ("cfg", 1)})
+    model = ArgumentParser(root).parse_typed_args(["--tags", "2", "-n"])[1]
+    assert (model.tags, model.objs, model.n) == ([1, 2], objs, 2)
+
+    # A bad default of a required field is reported as such, not as missing.
+    bad = Command(model=Root, target=None, defaults={**defaults, "n": ("cfg", "x")})
+    with pytest.raises(argparse.ArgumentError, match="default of n from cfg: "):
+        ArgumentParser(bad, exit_on_error=False).parse_typed_args([])
+
+
+def test_argparse_kwargs_positional(capsys: pytest.CaptureFixture[str]) -> None:
+    class Root(ArgModel):
+        items: list[int] = Field(positional=True, argparse={"action": "extend", "nargs": "+"})
+
+    assert single(Root).parse_typed_args(["1", "2"])[1] == Root(items=[1, 2])
+    with pytest.raises(SystemExit):
+        single(Root).parse_typed_args(["x"])
+    assert "error: argument items: " in capsys.readouterr().err
+
+
 def test_exit_option(capsys: pytest.CaptureFixture[str]) -> None:
     parser = ArgumentParser(cli())
     parser.add_exit_option("--hello", func=lambda: print("hello"), help="greet")

@@ -17,7 +17,7 @@ from parsedantic import Arg, ArgModel, ArgumentParser, Command, Field, Group
 
 
 class Common(ArgModel, cli_group="common"):
-    verbose: int = Field(0, short="v")
+    verbose: int = Field(0, short="v", argparse={"action": "count"})
 
 
 class Scan(Common, cli_group="scan"):
@@ -48,6 +48,8 @@ command.target(config).run()
   files for paths and nothing else, unless `Arg(completer=...)` is given.
   bash still offers files where nothing is completed if registered with its
   `default` option, as `register-python-argcomplete` does without `--no-defaults`.
+- `Arg(argparse={...})` is passed on to `add_argument()`, e.g. for `count`,
+  `append` or `store_true` actions.
 - `Command(defaults={"retries": ("config file", 5)})` overrides model defaults
   from other sources and names them in help and errors.
 - `ArgumentParser(root, error_exit_code=64)` sets the exit status of usage errors.
