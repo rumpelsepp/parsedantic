@@ -9,15 +9,27 @@ build-backend = "uv_build"
 [project]
 name = "parsedantic"
 version = "0.1.0"
-description = "Declarative argparse CLIs from pydantic models"
+description = "Typed argparse CLIs from pydantic models"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSES/*.txt"]
 authors = [{name = "AISEC Pentesting Team"}, {name = "Hayden Richards"}]
 requires-python = ">=3.12"
+keywords = ["argparse", "cli", "pydantic"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Typing :: Typed",
+]
 dependencies = [
     "pydantic >=2.14,<3.0",
 ]
+
+[project.optional-dependencies]
+completion = ["argcomplete>=3.0,<4.0"]
+
+[project.urls]
+Repository = "https://github.com/rumpelsepp/parsedantic"
 
 [dependency-groups]
 dev = [

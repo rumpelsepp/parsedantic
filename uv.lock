@@ -454,6 +454,11 @@ dependencies = [
     { name = "pydantic" },
 ]
 
+[package.optional-dependencies]
+completion = [
+    { name = "argcomplete" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "argcomplete" },
@@ -466,7 +471,11 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pydantic", specifier = ">=2.14,<3.0" }]
+requires-dist = [
+    { name = "argcomplete", marker = "extra == 'completion'", specifier = ">=3.0,<4.0" },
+    { name = "pydantic", specifier = ">=2.14,<3.0" },
+]
+provides-extras = ["completion"]
 
 [package.metadata.requires-dev]
 dev = [

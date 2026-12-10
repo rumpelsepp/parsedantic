@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Declarative argparse CLIs from pydantic models."""
+"""Typed argparse CLIs from pydantic models."""
 
 from parsedantic.fields import (
     Arg,
