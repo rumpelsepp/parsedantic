@@ -13,24 +13,37 @@ Derived from [pydantic-argparse](https://github.com/SupImDos/pydantic-argparse) 
 from typing import Annotated
 
 import pydantic
-from parsedantic import Arg, ArgumentParser, BaseCommand, Field
+from parsedantic import Arg, ArgModel, ArgumentParser, Command, Field, Group
 
 
-class Scan(BaseCommand, cli_group="scan"):
+class Common(ArgModel, cli_group="common"):
+    verbose: int = Field(0, short="v")
+
+
+class Scan(Common, cli_group="scan"):
     target: str = Field(positional=True, description="what to scan")
     retries: Annotated[int, Arg(short="r")] = pydantic.Field(3, ge=0)
 
 
-class Cli(BaseCommand):
-    verbose: bool = False
-    scan: Scan | None = Field(None, description="run a scan")
+class ScanJob:
+    def __init__(self, config: Scan) -> None: ...
+
+    def run(self) -> None: ...
 
 
-cli, command = ArgumentParser(Cli).parse_typed_args()
+parser = ArgumentParser(
+    Group(commands={"scan": Command(model=Scan, target=ScanJob, help="run a scan")})
+)
+parser.add_exit_option("--version", func=lambda: print("1.0"), help="show version")
+command, config = parser.parse_typed_args()
+command.target(config).run()
 ```
 
-- Fields typed as a `BaseCommand` become subcommands, all others arguments;
-  other nested models are rejected.
+- A `Group` of commands becomes subcommands, a `Command` the arguments of its
+  model's fields; the root may be a single `Command`. `target` is handed back
+  unchanged, e.g. the class to run. ty takes a function stored there for a
+  method, so prefer classes or other callables.
 - argparse only collects strings; pydantic converts and validates them.
-- `ArgumentParser(model, defaults={Scan: {"retries": ("config file", 5)}})`
-  overrides model defaults from other sources and names them in help and errors.
+- `Command(defaults={"retries": ("config file", 5)})` overrides model defaults
+  from other sources and names them in help and errors.
+- `ArgumentParser(root, error_exit_code=64)` sets the exit status of usage errors.

@@ -3,17 +3,16 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""An argparse parser generated from a pydantic model.
+"""An argparse parser generated from a tree of commands.
 
-argparse only collects strings; all conversion and validation is left to
-pydantic. Every argument gets a dotted dest which spells its path through the
-model, e.g. `scan.services.timeout`, so the flat argparse namespace is turned
-into the nested input of `model_validate()` without any argparse internals.
+A tree of `Group`s and `Command`s becomes the parser and its subparsers; the
+fields of each command's model become that command's arguments. argparse only
+collects strings; all conversion and validation is left to pydantic.
 """
 
 import argparse
-from collections.abc import Container, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Container, Mapping, Sequence
+from dataclasses import dataclass, field
 from enum import Enum
 from types import NoneType, UnionType
 from typing import (
@@ -33,17 +32,46 @@ from pydantic import BaseModel, ValidationError
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
 
-from parsedantic.fields import Arg, BaseCommand, resolve_arg
+from parsedantic.fields import Arg, resolve_arg
 
 type ExternalDefault = tuple[str, Any]
 """A default from outside the model, e.g. a config file, as (source, value)."""
 
-type ExternalDefaults = Mapping[type[BaseModel], Mapping[str, ExternalDefault]]
-"""External defaults by model and field name."""
-
-_SEP = "."
-# Dest key of the selected subcommand; a field can never be named like this.
+# Namespace key of the selected command; a field can never be named like this.
 _COMMAND = "{command}"
+
+
+@dataclass(frozen=True, kw_only=True)
+class Command[T, M: BaseModel]:
+    """A command whose arguments are the fields of `model`.
+
+    :param model: The model describing the arguments.
+    :param target: Anything to hand back when the command is selected, e.g. a function.
+    :param help: The summary in the parent's list of commands.
+    :param description: The text at the top of the command's help; `help` if unset.
+    :param epilog: The text at the bottom of the command's help.
+    :param aliases: Further names of the command.
+    :param defaults: Defaults from other sources by field name; they override the model's.
+    """
+
+    model: type[M]
+    target: T
+    help: str | None = None
+    description: str | None = None
+    epilog: str | None = None
+    aliases: Sequence[str] = ()
+    defaults: Mapping[str, ExternalDefault] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Group[T, M: BaseModel]:
+    """Subcommands, by name; see `Command` for the other parameters."""
+
+    commands: Mapping[str, "Command[T, M] | Group[T, M]"]
+    help: str | None = None
+    description: str | None = None
+    epilog: str | None = None
+    aliases: Sequence[str] = ()
 
 
 class _ArgumentContainer(Protocol):
@@ -62,10 +90,6 @@ class _Argument:
         if self.default is not None and self.default[1] == value:
             return f"default of {self.field} from {self.default[0]}: "
         return f"argument {self.display}: "
-
-
-def _dest(path: Sequence[str], key: str) -> str:
-    return _SEP.join((*path, key))
 
 
 def _types(annotation: Any) -> list[Any]:
@@ -118,13 +142,6 @@ def _contains_arg(tp: Any, seen: set[TypeAliasType]) -> bool:
     return any(_contains_arg(part, seen) for part in parts)
 
 
-def _command_type(annotation: Any) -> type[BaseCommand] | None:
-    for tp in _types(annotation):
-        if isinstance(tp, type) and issubclass(tp, BaseCommand):
-            return tp
-    return None
-
-
 def _metavar(name: str, arg: Arg, types: list[Any]) -> str:
     if arg.metavar is not None:
         return arg.metavar
@@ -152,6 +169,38 @@ def _help(info: FieldInfo, default: ExternalDefault | None) -> str:
     return text.replace("%", "%%")
 
 
+def _description(node: Command[Any, Any] | Group[Any, Any]) -> str | None:
+    return node.help if node.description is None else node.description
+
+
+class _ExitAction(argparse.Action):
+    def __init__(
+        self, option_strings: Sequence[str], dest: str, func: Callable[[], object], **kwargs: Any
+    ) -> None:
+        super().__init__(option_strings, dest, nargs=0, **kwargs)
+        self.func = func
+
+    @override
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: str | Sequence[Any] | None,
+        option_string: str | None = None,
+    ) -> None:
+        self.func()
+        parser.exit()
+
+
+@dataclass(frozen=True, slots=True)
+class _Selected:
+    """What a command's parser records in the namespace when it is selected."""
+
+    command: Command[Any, Any]
+    parser: argparse.ArgumentParser
+    arguments: dict[str, _Argument]
+
+
 class _Parser(argparse.ArgumentParser):
     """A parser exiting with a configurable status on errors."""
 
@@ -169,96 +218,78 @@ class _Parser(argparse.ArgumentParser):
             raise SystemExit(self.error_exit_code) from None
 
 
-class ArgumentParser[T: BaseModel](_Parser):
-    """An `argparse.ArgumentParser` whose arguments are the fields of `model`.
+class ArgumentParser[T, M: BaseModel](_Parser):
+    """An `argparse.ArgumentParser` for a tree of commands.
 
-    Fields typed as a `BaseCommand` become subcommands; all other fields become
-    arguments. Neither field names nor subcommand names may contain a dot.
+    The root may be a single `Command`, for a program without subcommands.
 
-    :param model: The model describing the CLI.
-    :param defaults: Defaults from other sources, which override the model's.
+    :param root: The commands.
     :param error_exit_code: The exit status on usage errors; argparse uses 2.
-    :param kwargs: Passed on to `argparse.ArgumentParser`.
+    :param kwargs: Passed on to `argparse.ArgumentParser`; description and epilog
+        are taken from the root.
     """
 
     def __init__(
         self,
-        model: type[T],
+        root: Command[T, M] | Group[T, M],
         *,
-        defaults: ExternalDefaults | None = None,
         error_exit_code: int = 2,
         **kwargs: Any,
     ) -> None:
         # Unset arguments are left out, so pydantic applies the model's defaults.
         super().__init__(
-            argument_default=argparse.SUPPRESS, error_exit_code=error_exit_code, **kwargs
+            description=_description(root),
+            epilog=root.epilog,
+            argument_default=argparse.SUPPRESS,
+            error_exit_code=error_exit_code,
+            **kwargs,
         )
+        self._add_node(self, root)
 
-        self.model = model
-        self._external_defaults = defaults if defaults is not None else {}
-        self._parsers: dict[tuple[str, ...], argparse.ArgumentParser] = {(): self}
-        self._arguments: dict[str, _Argument] = {}
-        self._add_model(self, model, ())
+    def add_exit_option(
+        self,
+        *flags: str,
+        func: Callable[[], object],
+        help: str | None = None,  # noqa: A002 - as in add_argument
+    ) -> None:
+        """Adds an option which calls `func` and exits, like `--version`."""
+        self.add_argument(*flags, action=_ExitAction, func=func, help=help)
 
-    def parse_typed_args(self, args: Sequence[str] | None = None) -> tuple[T, BaseModel]:
+    def parse_typed_args(self, args: Sequence[str] | None = None) -> tuple[Command[T, M], M]:
         """Parses and validates the arguments.
 
         :param args: The arguments, `sys.argv[1:]` if not given.
-        :return: The root model and the model of the selected subcommand.
+        :return: The selected command and its validated model.
         """
         namespace, unknown = self.parse_known_args(args)
-
-        path: tuple[str, ...] = ()
-        while (command := getattr(namespace, _dest(path, _COMMAND), None)) is not None:
-            path = (*path, command)
+        data = vars(namespace)
+        selected: _Selected = data.pop(_COMMAND)
 
         # argparse reports these at the root; the selected command is the more
         # likely culprit. argparse returns them as one list, so an option given
         # at a parent level is attributed to the selected command as well.
         if unknown:
-            self._fail(path, f"unrecognized arguments: {' '.join(unknown)}")
-
-        data: dict[str, Any] = {}
-        for dest, value in vars(namespace).items():
-            *parents, key = dest.split(_SEP)
-            node = data
-            for parent in parents:
-                node = node.setdefault(parent, {})
-
-            if key == _COMMAND:
-                node.setdefault(value, {})
-            else:
-                node[key] = value
+            self._fail(selected.parser, f"unrecognized arguments: {' '.join(unknown)}")
 
         try:
-            model = self.model.model_validate(data, by_alias=False, by_name=True)
+            model = selected.command.model.model_validate(data, by_alias=False, by_name=True)
         except ValidationError as e:
-            self._fail(path, self._format_error(e))
+            self._fail(selected.parser, self._format_error(e, selected.arguments))
 
-        selected: BaseModel = model
-        for name in path:
-            selected = getattr(selected, name)
+        return selected.command, model
 
-        return model, selected
-
-    def _fail(self, path: tuple[str, ...], message: str) -> NoReturn:
+    def _fail(self, parser: argparse.ArgumentParser, message: str) -> NoReturn:
         # Like argparse: exit_on_error=False raises instead of exiting.
         if not self.exit_on_error:
             raise argparse.ArgumentError(None, message)
-        self._parsers[path].error(message)
+        parser.error(message)
 
-    def _format_error(self, error: ValidationError) -> str:
+    @staticmethod
+    def _format_error(error: ValidationError, arguments: Mapping[str, _Argument]) -> str:
         lines = []
         for e in error.errors():
-            loc = [str(part) for part in e["loc"]]
-            prefix = next(
-                (
-                    argument.error_prefix(e["input"])
-                    for i in range(len(loc), 0, -1)
-                    if (argument := self._arguments.get(_SEP.join(loc[:i]))) is not None
-                ),
-                "",
-            )
+            argument = arguments.get(str(e["loc"][0])) if e["loc"] else None
+            prefix = argument.error_prefix(e["input"]) if argument is not None else ""
             ctx = e.get("ctx", {})
             lines.append(prefix + (str(ctx["error"]) if "error" in ctx else e["msg"]))
 
@@ -266,12 +297,35 @@ class ArgumentParser[T: BaseModel](_Parser):
             return lines[0]
         return f"{len(lines)} errors:\n" + "\n".join(f"  {line}" for line in lines)
 
-    def _add_model(
-        self, parser: argparse.ArgumentParser, model: type[BaseModel], path: tuple[str, ...]
-    ) -> None:
-        commands: dict[str, tuple[FieldInfo, type[BaseCommand]]] = {}
+    def _add_node(self, parser: argparse.ArgumentParser, node: Command[T, M] | Group[T, M]) -> None:
+        if isinstance(node, Command):
+            arguments = self._add_command(parser, node)
+            parser.set_defaults(**{_COMMAND: _Selected(node, parser, arguments)})
+            return
+
+        subparsers = parser.add_subparsers(title="commands", required=True, parser_class=_Parser)
+        for name, child in node.commands.items():
+            sub = subparsers.add_parser(
+                name,
+                aliases=child.aliases,
+                help=child.help,
+                description=_description(child),
+                epilog=child.epilog,
+                formatter_class=self.formatter_class,
+                argument_default=argparse.SUPPRESS,
+                # The subparsers are not reachable for callers, so the
+                # root's error handling applies to all of them.
+                error_exit_code=self.error_exit_code,
+                exit_on_error=self.exit_on_error,
+            )
+            self._add_node(sub, child)
+
+    def _add_command(
+        self, parser: argparse.ArgumentParser, command: Command[T, M]
+    ) -> dict[str, _Argument]:
+        model = command.model
+        arguments: dict[str, _Argument] = {}
         groups: dict[str, _ArgumentContainer] = {}
-        defaults = self._external_defaults.get(model, {})
 
         for name, info in model.model_fields.items():
             # pydantic only collects markers annotating the whole field type.
@@ -285,16 +339,10 @@ class ArgumentParser[T: BaseModel](_Parser):
             if arg.hidden:
                 continue
 
-            if (command := _command_type(info.annotation)) is not None:
-                commands[name] = (info, command)
-                continue
-
             if any(
                 isinstance(tp, type) and issubclass(tp, BaseModel) for tp in _types(info.annotation)
             ):
-                raise TypeError(
-                    f"{model.__name__}.{name}: nested models are only supported as BaseCommand"
-                )
+                raise TypeError(f"{model.__name__}.{name}: nested models are not supported")
 
             container: _ArgumentContainer = parser
             if arg.group is not None:
@@ -302,61 +350,43 @@ class ArgumentParser[T: BaseModel](_Parser):
                     groups[arg.group] = parser.add_argument_group(arg.group)
                 container = groups[arg.group]
 
-            dest = _dest(path, name)
-            default = defaults.get(name)
-            names, kwargs = self._argument_spec(name, dest, info, arg, default)
+            default = command.defaults.get(name)
+            names, kwargs = self._argument_spec(name, info, arg, default)
             action = container.add_argument(*names, **kwargs)
             # Same spelling as argparse's own errors.
             display = "/".join(action.option_strings) or str(action.metavar)
-            self._arguments[dest] = _Argument(name, display, default)
+            arguments[name] = _Argument(name, display, default)
 
-        # Last, as the subcommand consumes all remaining arguments, positionals included.
-        if commands:
-            subparsers = parser.add_subparsers(
-                title="commands", required=True, parser_class=_Parser
-            )
-            for name, (info, command) in commands.items():
-                sub = subparsers.add_parser(
-                    name,
-                    help=info.description,
-                    formatter_class=self.formatter_class,
-                    argument_default=argparse.SUPPRESS,
-                    # The subparsers are not reachable for callers, so the
-                    # root's error handling applies to all of them.
-                    error_exit_code=self.error_exit_code,
-                    exit_on_error=self.exit_on_error,
-                )
-                # Records the selection without a dest, which would show up in errors.
-                sub.set_defaults(**{_dest(path, _COMMAND): name})
-                self._parsers[(*path, name)] = sub
-                self._add_model(sub, command, (*path, name))
+        return arguments
 
     @staticmethod
     def _argument_spec(
-        name: str, dest: str, info: FieldInfo, arg: Arg, default: ExternalDefault | None
+        name: str, info: FieldInfo, arg: Arg, default: ExternalDefault | None
     ) -> tuple[list[str], dict[str, Any]]:
         types = _types(info.annotation)
         kwargs: dict[str, Any] = {"help": _help(info, default)}
+        # How the values are collected.
+        spec: dict[str, Any] = {}
 
         if arg.positional:
             # A positional's dest is its name; the metavar is what users see.
-            names = [dest]
+            names = [name]
         else:
             names = [f"--{name.replace('_', '-')}"]
             if arg.short is not None:
                 names.insert(0, f"-{arg.short}")
-            kwargs["dest"] = dest
+            kwargs["dest"] = name
             kwargs["required"] = info.is_required() and default is None
             if default is not None:
                 kwargs["default"] = default[1]
             if bool in types:
-                kwargs["action"] = argparse.BooleanOptionalAction
-                return names, kwargs
+                spec["action"] = argparse.BooleanOptionalAction
 
-        kwargs["metavar"] = _metavar(name, arg, types)
-        if any(_is_container(tp) for tp in types):
-            kwargs["nargs"] = "*"
-        if arg.const is not PydanticUndefined:
-            kwargs |= {"nargs": "?", "const": arg.const}
+        if not spec:
+            spec["metavar"] = _metavar(name, arg, types)
+            if any(_is_container(tp) for tp in types):
+                spec["nargs"] = "*"
+            if arg.const is not PydanticUndefined:
+                spec |= {"nargs": "?", "const": arg.const}
 
-        return names, kwargs
+        return names, kwargs | spec

@@ -4,6 +4,7 @@
 
 import argparse
 import re
+from collections.abc import Mapping
 from enum import Enum
 from typing import Annotated, Literal
 
@@ -11,7 +12,15 @@ import pydantic
 import pytest
 from pydantic import BeforeValidator, create_model
 
-from parsedantic import Arg, ArgumentParser, BaseCommand, ExternalDefaults, Field
+from parsedantic import (
+    Arg,
+    ArgModel,
+    ArgumentParser,
+    Command,
+    ExternalDefault,
+    Field,
+    Group,
+)
 
 
 class Color(Enum):
@@ -23,7 +32,7 @@ def _hex(value: object) -> object:
     return int(value, 16) if isinstance(value, str) else value
 
 
-class Common(BaseCommand, cli_group="common"):
+class Common(ArgModel, cli_group="common"):
     verbose: int = Field(0, short="v", description="more output")
 
 
@@ -38,21 +47,25 @@ class Scan(Common, cli_group="scan"):
     secret: str = Field("s3cret", hidden=True)
 
 
-class Uds(BaseCommand):
-    scan: Scan | None = Field(None, description="scan things")
+def cli(defaults: Mapping[str, ExternalDefault] | None = None) -> Group[str, Common]:
+    scan = Command(model=Scan, target="scan", help="scan things", defaults=defaults or {})
+    return Group(
+        commands={
+            "uds": Group(commands={"scan": scan}, help="UDS tools"),
+            "other": Command(model=Common, target="other", aliases=["o"]),
+        }
+    )
 
 
-class Cli(BaseCommand):
-    uds: Uds | None = Field(None, description="UDS tools")
-    other: Common | None = None
+def single[M: pydantic.BaseModel](model: type[M]) -> ArgumentParser[None, M]:
+    return ArgumentParser(Command(model=model, target=None))
 
 
 def parse(*args: str) -> Scan:
-    model, command = ArgumentParser(Cli).parse_typed_args(["uds", "scan", *args])
-    assert isinstance(command, Scan)
-    assert model.uds is not None
-    assert model.uds.scan is command
-    return command
+    command, model = ArgumentParser(cli()).parse_typed_args(["uds", "scan", *args])
+    assert command.target == "scan"
+    assert isinstance(model, Scan)
+    return model
 
 
 def test_defaults() -> None:
@@ -94,10 +107,11 @@ def test_negated_bool() -> None:
     assert parse("ecu", "--no-dry-run").dry_run is False
 
 
-def test_command_without_arguments() -> None:
-    model, command = ArgumentParser(Cli).parse_typed_args(["other"])
-    assert command == Common()
-    assert model.other == command
+@pytest.mark.parametrize("name", ["other", "o"])
+def test_command_without_arguments(name: str) -> None:
+    command, model = ArgumentParser(cli()).parse_typed_args([name])
+    assert command.target == "other"
+    assert model == Common()
 
 
 def test_hidden_field() -> None:
@@ -107,7 +121,7 @@ def test_hidden_field() -> None:
 
 def test_missing_command(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
-        ArgumentParser(Cli).parse_typed_args(["uds"])
+        ArgumentParser(cli()).parse_typed_args(["uds"])
     assert "the following arguments are required: {scan}" in capsys.readouterr().err
 
 
@@ -124,20 +138,18 @@ def test_validation_errors(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         parse("ecu", "-r", "x", "--color", "BLUE")
     err = capsys.readouterr().err
-    assert "error: 2 errors:\n  argument -r/--retries: " in err
+    assert "error: 2 errors:\n" in err
+    assert "\n  argument -r/--retries: " in err
     assert "\n  argument --color: " in err
 
 
 def test_external_defaults(capsys: pytest.CaptureFixture[str]) -> None:
-    defaults: ExternalDefaults = {
-        Scan: {"retries": ("config file", 7), "target": ("config file", "x")}
-    }
-    parser = ArgumentParser(Cli, defaults=defaults)
+    parser = ArgumentParser(cli({"retries": ("config file", 7), "target": ("config file", "x")}))
     _, scan = parser.parse_typed_args(["uds", "scan", "ecu"])
     assert isinstance(scan, Scan)
     assert scan.retries == 7
 
-    bad = ArgumentParser(Cli, defaults={Scan: {"retries": ("config file", -1)}})
+    bad = ArgumentParser(cli({"retries": ("config file", -1)}))
     with pytest.raises(SystemExit):
         bad.parse_typed_args(["uds", "scan", "ecu"])
     assert "error: default of retries from config file: " in capsys.readouterr().err
@@ -163,60 +175,49 @@ def test_help(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_help_external_default(capsys: pytest.CaptureFixture[str]) -> None:
-    parser = ArgumentParser(Cli, defaults={Scan: {"retries": ("config file", 7)}})
+    parser = ArgumentParser(cli({"retries": ("config file", 7)}))
     with pytest.raises(SystemExit):
         parser.parse_typed_args(["uds", "scan", "--help"])
     assert "(default: 3; config file: 7)" in capsys.readouterr().out
 
 
 def test_help_percent(capsys: pytest.CaptureFixture[str]) -> None:
-    class Ratio(BaseCommand):
+    class Ratio(ArgModel):
         ratio: float = Field(0.5, description="share in %")
 
     with pytest.raises(SystemExit):
-        ArgumentParser(Ratio).parse_typed_args(["--help"])
+        single(Ratio).parse_typed_args(["--help"])
     assert "share in % (default: 0.5)" in capsys.readouterr().out
 
 
 def test_dynamic_model() -> None:
     dynamic = create_model("Dynamic", __base__=Scan)
-    root = create_model("Root", __base__=BaseCommand, run=(dynamic, None))
-    _, command = ArgumentParser(root).parse_typed_args(["run", "ecu", "-r", "1"])
-    assert isinstance(command, dynamic)
-    assert command.retries == 1
-
-
-def test_positional_before_command() -> None:
-    class Root(BaseCommand):
-        count: int = Field(positional=True)
-        other: Common | None = None
-
-    model, command = ArgumentParser(Root).parse_typed_args(["3", "other", "-v", "1"])
-    assert model.count == 3
-    assert command == Common(verbose=1)
+    _, model = single(dynamic).parse_typed_args(["ecu", "-r", "1"])
+    assert isinstance(model, dynamic)
+    assert model.retries == 1
 
 
 def test_nested_model_rejected() -> None:
     class Inner(pydantic.BaseModel):
         x: int = 0
 
-    class Root(BaseCommand):
+    class Root(ArgModel):
         inner: Inner = Inner()
 
-    with pytest.raises(TypeError, match=r"Root\.inner: nested models"):
-        ArgumentParser(Root)
+    with pytest.raises(TypeError, match=r"Root\.inner: nested models are not supported"):
+        single(Root)
 
 
 def test_multiple_args_rejected() -> None:
-    class Root(BaseCommand):
+    class Root(ArgModel):
         n: Annotated[int, Arg(short="n")] = Field(0, metavar="N")
 
     with pytest.raises(TypeError, match="only have one Arg"):
-        ArgumentParser(Root)
+        single(Root)
 
 
 def test_redeclared_field_keeps_arg(capsys: pytest.CaptureFixture[str]) -> None:
-    class Base(BaseCommand, cli_group="base"):
+    class Base(ArgModel, cli_group="base"):
         n: int = Field(1, short="n")
         secret: str = Field("x", hidden=True)
 
@@ -224,11 +225,11 @@ def test_redeclared_field_keeps_arg(capsys: pytest.CaptureFixture[str]) -> None:
         n: int = 2
         secret: str = "y"
 
-    _, command = ArgumentParser(Child).parse_typed_args(["-n", "3"])
-    assert command == Child(n=3)
+    _, model = single(Child).parse_typed_args(["-n", "3"])
+    assert model == Child(n=3)
 
     with pytest.raises(SystemExit):
-        ArgumentParser(Child).parse_typed_args(["--help"])
+        single(Child).parse_typed_args(["--help"])
     out = capsys.readouterr().out
     assert re.search(r"\nbase:\n  -n[ ,]", out)
     assert "(default: 2)" in out
@@ -236,20 +237,20 @@ def test_redeclared_field_keeps_arg(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_field_kwargs() -> None:
-    class Root(BaseCommand):
+    class Root(ArgModel):
         items: list[int] = Field(default_factory=list, short="i")
 
-    _, command = ArgumentParser(Root).parse_typed_args([])
-    assert command == Root(items=[])
+    _, model = single(Root).parse_typed_args([])
+    assert model == Root(items=[])
 
 
 @pytest.mark.parametrize("marker", [Arg(short="o"), Field(short="o")], ids=["Arg", "Field"])
 def test_arg_inside_union_rejected(marker: object) -> None:
-    class Root(BaseCommand):
+    class Root(ArgModel):
         opt: Annotated[int, marker] | None = None
 
     with pytest.raises(TypeError, match=r"Root\.opt: Arg must annotate the whole field type"):
-        ArgumentParser(Root)
+        single(Root)
 
 
 type _Short = Annotated[int, Arg(short="s")]
@@ -257,19 +258,19 @@ type _Recursive = list[_Recursive] | int
 
 
 def test_arg_inside_type_alias_rejected() -> None:
-    class Root(BaseCommand):
+    class Root(ArgModel):
         s: _Short = 1
 
     with pytest.raises(TypeError, match=r"Root\.s: Arg must annotate the whole field type"):
-        ArgumentParser(Root)
+        single(Root)
 
 
 def test_recursive_type_alias() -> None:
-    class Root(BaseCommand):
+    class Root(ArgModel):
         r: _Recursive = 0
 
-    _, command = ArgumentParser(Root).parse_typed_args(["--r", "1"])
-    assert command == Root(r=1)
+    _, model = single(Root).parse_typed_args(["--r", "1"])
+    assert model == Root(r=1)
 
 
 def test_unknown_option_reported_by_command(capsys: pytest.CaptureFixture[str]) -> None:
@@ -295,14 +296,14 @@ def test_unknown_option_reported_by_command(capsys: pytest.CaptureFixture[str]) 
 )
 def test_error_exit_code(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as e:
-        ArgumentParser(Cli, error_exit_code=64).parse_typed_args(argv)
+        ArgumentParser(cli(), error_exit_code=64).parse_typed_args(argv)
     assert e.value.code == 64
     assert "error: " in capsys.readouterr().err
 
 
 def test_help_exit_code() -> None:
     with pytest.raises(SystemExit) as e:
-        ArgumentParser(Cli, error_exit_code=64).parse_typed_args(["uds", "--help"])
+        ArgumentParser(cli(), error_exit_code=64).parse_typed_args(["uds", "--help"])
     assert e.value.code == 0
 
 
@@ -318,4 +319,32 @@ def test_help_exit_code() -> None:
 )
 def test_no_exit_on_error(argv: list[str], message: str) -> None:
     with pytest.raises(argparse.ArgumentError, match=message):
-        ArgumentParser(Cli, exit_on_error=False).parse_typed_args(argv)
+        ArgumentParser(cli(), exit_on_error=False).parse_typed_args(argv)
+
+
+def test_command_help(capsys: pytest.CaptureFixture[str]) -> None:
+    root = Group(
+        commands={
+            "run": Command(model=Common, target=None, help="short", epilog="the end"),
+            "go": Command(model=Common, target=None, help="short", description="long"),
+        },
+        description="the program",
+    )
+    for argv, expected in [
+        ([], ["the program", "run", "short"]),
+        (["run"], ["short", "the end"]),
+        (["go"], ["long"]),
+    ]:
+        with pytest.raises(SystemExit):
+            ArgumentParser(root).parse_typed_args([*argv, "--help"])
+        out = capsys.readouterr().out
+        assert all(text in out for text in expected), out
+
+
+def test_exit_option(capsys: pytest.CaptureFixture[str]) -> None:
+    parser = ArgumentParser(cli())
+    parser.add_exit_option("--hello", func=lambda: print("hello"), help="greet")
+    with pytest.raises(SystemExit) as e:
+        parser.parse_typed_args(["--hello"])
+    assert e.value.code == 0
+    assert capsys.readouterr().out == "hello\n"

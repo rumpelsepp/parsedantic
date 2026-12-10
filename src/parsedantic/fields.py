@@ -125,13 +125,13 @@ def Field(  # noqa: N802, PLR0913 - mirrors pydantic.Field
     return info
 
 
-class BaseCommand(BaseModel):
-    """Base class of models which become subcommands when used as a field type.
+class ArgModel(BaseModel):
+    """Optional base class of command models.
 
     The class keyword `cli_group` sets the default help section of the fields
     declared in that very class:
 
-        class Logging(BaseCommand, cli_group="logging"):
+        class Logging(ArgModel, cli_group="logging"):
             verbose: int = 0
     """
 

@@ -7,7 +7,7 @@
 
 from parsedantic.fields import (
     Arg,
-    BaseCommand,
+    ArgModel,
     Field,
     field_marker,
     marker_of,
@@ -15,17 +15,19 @@ from parsedantic.fields import (
 )
 from parsedantic.parser import (
     ArgumentParser,
+    Command,
     ExternalDefault,
-    ExternalDefaults,
+    Group,
 )
 
 __all__ = [
     "Arg",
+    "ArgModel",
     "ArgumentParser",
-    "BaseCommand",
+    "Command",
     "ExternalDefault",
-    "ExternalDefaults",
     "Field",
+    "Group",
     "field_marker",
     "marker_of",
     "resolve_arg",
