@@ -11,10 +11,62 @@ name = "parsedantic"
 version = "0.1.0"
 description = "Declarative argparse CLIs from pydantic models"
 readme = "README.md"
-license = "MIT AND Apache-2.0"
+license = "MIT"
 license-files = ["LICENSES/*.txt"]
 authors = [{name = "AISEC Pentesting Team"}, {name = "Hayden Richards"}]
 requires-python = ">=3.12"
 dependencies = [
     "pydantic >=2.14,<3.0",
 ]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.0,<3.0",
+    "pytest>=7.1,<10.0",
+    "reuse>=5.0",
+    "ruff>=0.17.0",
+    "rust-just>=1.38.0",
+    "ty>=1.0",
+]
+
+[tool.mypy]
+strict = true
+num_workers = "auto"
+plugins = ["pydantic.mypy"]
+files = ["src", "tests"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.ty.src]
+include = ["src", "tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+extend-select = [
+    "A",    # flake8-builtins
+    "B",    # flake8-bugbear
+    "C4",   # flake8-comprehensions
+    "FURB", # refurb
+    "I",    # isort
+    "N",    # pep8-naming
+    "PGH",  # pygrep-hooks
+    "PL",   # pylint
+    "PT",   # flake8-pytest-style
+    "RUF",  # ruff-specific
+    "SIM",  # flake8-simplify
+    "SLF",  # flake8-self: private member access
+    "UP",   # pyupgrade
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["PLR2004"]  # magic values are the point of assertions
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["error"]
