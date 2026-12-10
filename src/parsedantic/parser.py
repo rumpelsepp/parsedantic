@@ -14,6 +14,7 @@ import argparse
 from collections.abc import Callable, Container, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import PurePath
 from types import NoneType, UnionType
 from typing import (
     Annotated,
@@ -140,6 +141,45 @@ def _contains_arg(tp: Any, seen: set[TypeAliasType]) -> bool:
         *([origin] if isinstance(origin := get_origin(tp), TypeAliasType) else []),
     ]
     return any(_contains_arg(part, seen) for part in parts)
+
+
+def _completions(types: list[Any]) -> tuple[str, ...] | None:
+    """The values of Literal and Enum types, if they are all strings."""
+    values: list[Any] = []
+    for tp in types:
+        if get_origin(tp) is Literal:
+            values += get_args(tp)
+        elif isinstance(tp, type) and issubclass(tp, Enum):
+            values += [member.value for member in tp]
+        else:
+            return None
+    # Others are typed differently on the command line, e.g. ints in hex. Literal
+    # members of enums only match strings if the enum is a str subclass.
+    if not all(isinstance(v, str) for v in values):
+        return None
+    return tuple(v.value if isinstance(v, Enum) else v for v in values)
+
+
+@dataclass(frozen=True, slots=True)
+class _Completer:
+    """An argcomplete completer offering fixed values."""
+
+    values: tuple[str, ...]
+
+    def __call__(self, **kwargs: Any) -> tuple[str, ...]:
+        return self.values
+
+
+def _completer(types: list[Any]) -> _Completer | None:
+    """Values of Literals and Enums, argcomplete's default (files) for paths, else nothing."""
+    items = [
+        item
+        for tp in types
+        for item in (_types(get_args(tp)[0]) if _is_container(tp) and get_args(tp) else [tp])
+    ]
+    if any(isinstance(item, type) and issubclass(item, PurePath) for item in items):
+        return None
+    return _Completer(_completions(items) or ())
 
 
 def _metavar(name: str, arg: Arg, types: list[Any]) -> str:
@@ -353,6 +393,10 @@ class ArgumentParser[T, M: BaseModel](_Parser):
             default = command.defaults.get(name)
             names, kwargs = self._argument_spec(name, info, arg, default)
             action = container.add_argument(*names, **kwargs)
+            # Not argparse's choices: they would bypass validators accepting other
+            # spellings, e.g. enum names. argcomplete looks for this attribute.
+            if (completer := arg.completer or _completer(_types(info.annotation))) is not None:
+                setattr(action, "completer", completer)  # noqa: B010
             # Same spelling as argparse's own errors.
             display = "/".join(action.option_strings) or str(action.metavar)
             arguments[name] = _Argument(name, display, default)

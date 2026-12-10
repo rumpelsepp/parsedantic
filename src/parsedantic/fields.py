@@ -15,7 +15,7 @@ The second form gives access to every `pydantic.Field()` option.
 """
 
 import inspect
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from typing import Any, ClassVar
 
@@ -35,6 +35,8 @@ class Arg:
     :param group: The help section the argument is listed in.
     :param const: The value used if the option is given without a value.
     :param hidden: Leave the field out of the CLI; pydantic still applies its default.
+    :param completer: An argcomplete completer for the values. Without one, the
+        values of Literals and Enums are offered, files for paths, else nothing.
     """
 
     positional: bool = False
@@ -43,6 +45,7 @@ class Arg:
     group: str | None = None
     const: Any = PydanticUndefined
     hidden: bool = False
+    completer: Callable[..., Iterable[str]] | None = None
 
 
 _DEFAULT_ARG = Arg()
@@ -104,6 +107,7 @@ def Field(  # noqa: N802, PLR0913 - mirrors pydantic.Field
     group: str | None = None,
     const: Any = PydanticUndefined,
     hidden: bool = False,
+    completer: Callable[..., Iterable[str]] | None = None,
     **kwargs: Any,
 ) -> Any:
     """A `pydantic.Field()` with CLI options; see `Arg` for their meaning.
@@ -120,6 +124,7 @@ def Field(  # noqa: N802, PLR0913 - mirrors pydantic.Field
             group=group,
             const=const,
             hidden=hidden,
+            completer=completer,
         )
     )
     return info

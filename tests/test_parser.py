@@ -5,11 +5,14 @@
 import argparse
 import re
 from collections.abc import Mapping
-from enum import Enum
-from typing import Annotated, Literal
+from enum import Enum, StrEnum
+from pathlib import Path
+from typing import Annotated, Any, Literal, get_origin
 
+import argcomplete
 import pydantic
 import pytest
+from argcomplete.completers import ChoicesCompleter
 from pydantic import BeforeValidator, create_model
 
 from parsedantic import (
@@ -136,11 +139,11 @@ def test_validation_error(capsys: pytest.CaptureFixture[str]) -> None:
 
 def test_validation_errors(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
-        parse("ecu", "-r", "x", "--color", "BLUE")
+        parse("ecu", "-r", "x", "-v", "y")
     err = capsys.readouterr().err
     assert "error: 2 errors:\n" in err
     assert "\n  argument -r/--retries: " in err
-    assert "\n  argument --color: " in err
+    assert "\n  argument -v/--verbose: " in err
 
 
 def test_external_defaults(capsys: pytest.CaptureFixture[str]) -> None:
@@ -339,6 +342,80 @@ def test_command_help(capsys: pytest.CaptureFixture[str]) -> None:
             ArgumentParser(root).parse_typed_args([*argv, "--help"])
         out = capsys.readouterr().out
         assert all(text in out for text in expected), out
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("--mode ", ["fast", "slow"]),
+        ("--color g", ["green"]),
+        ("-r ", []),
+    ],
+)
+def test_completion(line: str, expected: list[str]) -> None:
+    text = f"uds scan ecu {line}"
+    finder = argcomplete.CompletionFinder(
+        ArgumentParser(cli()),
+        append_space=False,
+        # Instead of file names, for fields without values to offer.
+        default_completer=ChoicesCompleter([]),
+    )
+    matches: list[str] = []
+    while (match := finder.rl_complete(text, len(matches))) is not None:
+        matches.append(match)
+    assert sorted(m.rpartition(" ")[2] for m in matches) == expected
+
+
+class Plain(Enum):
+    A = "a"
+
+
+class Text(StrEnum):
+    A = "a"
+
+
+class Number(Enum):
+    ONE = 1
+
+
+@pytest.mark.parametrize(
+    ("annotation", "expected"),
+    [
+        (Plain, ["a"]),
+        (Literal[Text.A, "b"], ["a", "b"]),
+        (Literal[Text.A, "b"] | None, ["a", "b"]),
+        (list[Literal["a", "b"]], ["a", "b"]),
+        (Literal[Plain.A, "b"], []),
+        (Number, []),
+        (Literal["a", 1], []),
+        (str | Literal["a"], []),
+        (int, []),
+        (Path | None, None),
+        (list[Path], None),
+        (Annotated[int, Arg(completer=ChoicesCompleter(["1", "2"]))], ["1", "2"]),
+    ],
+)
+def test_completion_values(annotation: Any, expected: list[str] | None) -> None:
+    model = create_model("Root", __base__=ArgModel, x=(annotation, None))
+    finder = argcomplete.CompletionFinder(
+        single(model),
+        append_space=False,
+        default_completer=ChoicesCompleter(["DEFAULT"]),
+    )
+    matches: list[str] = []
+    while (match := finder.rl_complete("--x ", len(matches))) is not None:
+        matches.append(match.removeprefix("--x "))
+    if get_origin(annotation) is list:
+        # Further values are optional, so the options are offered too.
+        matches = [m for m in matches if not m.startswith("-")]
+    assert sorted(matches) == (["DEFAULT"] if expected is None else expected)
+
+
+def test_validators_see_other_spellings() -> None:
+    class Root(ArgModel):
+        mode: Annotated[Literal["fast", "slow"], BeforeValidator(str.lower)] = "fast"
+
+    assert single(Root).parse_typed_args(["--mode", "SLOW"])[1] == Root(mode="slow")
 
 
 def test_exit_option(capsys: pytest.CaptureFixture[str]) -> None:

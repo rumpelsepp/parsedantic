@@ -44,6 +44,10 @@ command.target(config).run()
   unchanged, e.g. the class to run. ty takes a function stored there for a
   method, so prefer classes or other callables.
 - argparse only collects strings; pydantic converts and validates them.
+  argcomplete completes the values of Literal and Enum fields of strings,
+  files for paths and nothing else, unless `Arg(completer=...)` is given.
+  bash still offers files where nothing is completed if registered with its
+  `default` option, as `register-python-argcomplete` does without `--no-defaults`.
 - `Command(defaults={"retries": ("config file", 5)})` overrides model defaults
   from other sources and names them in help and errors.
 - `ArgumentParser(root, error_exit_code=64)` sets the exit status of usage errors.

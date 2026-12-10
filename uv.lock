@@ -16,6 +16,15 @@ wheels = [
 ]
 
 [[package]]
+name = "argcomplete"
+version = "3.9.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/6a/c4/9bdc649d0df1a188def9ffbe32f1eb745ced0e8204b8fae8718dcb350921/argcomplete-3.9.0.tar.gz", hash = "sha256:bf270853dd88dedd5033b0e1e5823d19013fec2f9c3fa903593f9b75ff4c94ac", size = 83978, upload-time = "2026-12-10T16:26:25.997Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a1/da/8ecb44d2971f5bcce2a854384d1b5f73ae8115ce8007c836709bec586761/argcomplete-3.9.0-py3-none-any.whl", hash = "sha256:bbf9dc303bf5fe8f8c4b0c3386dce65241d2653cb32b1e564db140086fd948b2", size = 45769, upload-time = "2026-12-10T16:26:24.7Z" },
+]
+
+[[package]]
 name = "ast-serialize"
 version = "0.13.1"
 source = { registry = "https://pypi.org/simple" }
@@ -447,6 +456,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "argcomplete" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "reuse" },
@@ -460,6 +470,7 @@ requires-dist = [{ name = "pydantic", specifier = ">=2.14,<3.0" }]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "argcomplete", specifier = ">=3.0,<4.0" },
     { name = "mypy", specifier = ">=1.0,<3.0" },
     { name = "pytest", specifier = ">=7.1,<10.0" },
     { name = "reuse", specifier = ">=5.0" },
